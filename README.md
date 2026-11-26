@@ -4,7 +4,7 @@
 
 Every incoming request (web form or e-mail) is classified, rated for urgency, routed to the right team and given a reply draft that a human approves. Critical faults ping the team chat immediately.
 
-Built with **n8n**, **Postgres** and **Caddy** in Docker. Runs on a ~€5/month EU server and switches between **Google Gemini, Anthropic and OpenAI** at runtime, without a restart.
+Built with **n8n**, **Postgres** and **Caddy** in Docker. Runs locally with Docker, is ready to deploy on a small EU server (~€5/month, see the deployment guide), and switches between **Google Gemini, Anthropic and OpenAI** at runtime, without a restart.
 
 ![Ticket dashboard with Gemini triage](docs/img/dashboard.png)
 
