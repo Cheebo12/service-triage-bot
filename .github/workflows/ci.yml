@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Unit tests (Code-node logic)
+        run: node --test tests/*.test.mjs
+      - name: Workflow JSON is built from sources
+        run: python3 scripts/build_workflows.py --check
+      - name: Workflow JSON is valid
+        run: for f in workflows/*.json; do python3 -m json.tool "$f" > /dev/null; done
+      - name: Shell scripts
+        run: shellcheck scripts/bootstrap.sh db/init.sh
+      - name: Compose file
+        run: cp .env.example .env && docker compose config --quiet

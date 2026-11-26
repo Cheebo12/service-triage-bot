@@ -1,0 +1,121 @@
+{
+  "id": "svcEmailIntake01",
+  "name": "05 · E-mail intake (IMAP)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## E-mail intake (optional)\nReads new e-mails from a service mailbox (IMAP) and posts each one to the triage webhook, so e-mails and web forms share one pipeline.\n\n**Setup:** create an IMAP credential, select it in *New service e-mail*, then activate this workflow.",
+        "width": 460,
+        "height": 200,
+        "color": 3
+      },
+      "name": "About",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -240
+      ],
+      "id": "5ce3ffab-3d4e-542f-b894-92f818b75f99"
+    },
+    {
+      "parameters": {
+        "mailbox": "INBOX",
+        "postProcessAction": "read",
+        "format": "resolved",
+        "options": {
+          "customEmailConfig": "[\"UNSEEN\"]"
+        }
+      },
+      "name": "New service e-mail",
+      "type": "n8n-nodes-base.emailReadImap",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        40
+      ],
+      "id": "1e4cc9c7-3cff-5cbc-9784-13d747033f4c"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Maps an e-mail from the IMAP trigger to the webhook's request format.\n\nfunction parseFrom(from) {\n  // \"Max Muster <max@example.com>\" → { name, email }\n  const s = String(from ?? '');\n  const m = s.match(/^\\s*\"?([^\"<]*?)\"?\\s*<([^>]+)>\\s*$/);\n  if (m) return { name: m[1].trim() || null, email: m[2].trim() };\n  return { name: null, email: s.trim() || null };\n}\n\nfunction stripQuotedReply(text) {\n  // Cut at the usual \"On ... wrote:\" / \"Am ... schrieb\" markers and quoted lines\n  const lines = String(text ?? '').split(/\\r?\\n/);\n  const out = [];\n  for (const line of lines) {\n    if (/^(Am .* schrieb .*:|On .* wrote:|-----\\s*Original|Von:\\s|From:\\s)/.test(line.trim())) break;\n    if (/^>/.test(line)) continue;\n    out.push(line);\n  }\n  return out.join('\\n').trim();\n}\n\nfunction emailToRequest(mail) {\n  const from = parseFrom(mail.from);\n  return {\n    source: 'email',\n    external_id: mail.messageId ?? mail['message-id'] ?? null,\n    name: from.name,\n    email: from.email,\n    subject: mail.subject ?? null,\n    message: stripQuotedReply(mail.textPlain ?? mail.text ?? mail.textHtml?.replace(/<[^>]+>/g, ' ') ?? ''),\n  };\n}\n\n// ---- n8n ----\nreturn $input.all().map((item) => ({ json: emailToRequest(item.json) }));\n"
+      },
+      "name": "Map to request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        40
+      ],
+      "id": "4c6f9689-b704-5d50-a8b4-2e10c7241748"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:5678/webhook/service-request",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "name": "Send to triage",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        40
+      ],
+      "id": "9a9095f2-47a0-50df-acc5-4388af251763",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "credWebhookToken",
+          "name": "Triage Webhook Token"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    }
+  ],
+  "connections": {
+    "New service e-mail": {
+      "main": [
+        [
+          {
+            "node": "Map to request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Map to request": {
+      "main": [
+        [
+          {
+            "node": "Send to triage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "timezone": "Europe/Berlin"
+  },
+  "pinData": {},
+  "tags": [],
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "versionId": "43591407-3f99-5077-94b4-3cbe8697e67d"
+}

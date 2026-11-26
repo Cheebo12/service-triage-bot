@@ -1,0 +1,130 @@
+# Service Triage Bot – n8n + Postgres + Caddy
+# Local:      docker compose up -d        → https://localhost
+# Production: set DOMAIN in .env, open ports 80/443, same command.
+
+name: service-triage-bot
+
+x-n8n-image: &n8n-image docker.n8n.io/n8nio/n8n:${N8N_VERSION:-2.49.6}
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      N8N_DB_NAME: ${N8N_DB_NAME}
+      N8N_DB_USER: ${N8N_DB_USER}
+      N8N_DB_PASSWORD: ${N8N_DB_PASSWORD}
+      APP_DB_NAME: ${APP_DB_NAME}
+      APP_DB_USER: ${APP_DB_USER}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD}
+      LLM_PROVIDER: ${LLM_PROVIDER}
+      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL}
+      OPENAI_MODEL: ${OPENAI_MODEL}
+      GOOGLE_MODEL: ${GOOGLE_MODEL}
+      COMPANY_NAME: ${COMPANY_NAME}
+      EMERGENCY_HOTLINE: ${EMERGENCY_HOTLINE}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL}
+      RETENTION_DAYS: ${RETENTION_DAYS}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./db/init.sh:/docker-entrypoint-initdb.d/01-init.sh:ro
+      - ./db/schema.sql:/schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks: [internal]
+    # No published port: only n8n can reach the database.
+
+  n8n:
+    image: *n8n-image
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_DATABASE: ${N8N_DB_NAME}
+      DB_POSTGRESDB_USER: ${N8N_DB_USER}
+      DB_POSTGRESDB_PASSWORD: ${N8N_DB_PASSWORD}
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY}
+      N8N_HOST: ${DOMAIN}
+      N8N_PROTOCOL: https
+      WEBHOOK_URL: https://${DOMAIN}/
+      N8N_PROXY_HOPS: 1
+      GENERIC_TIMEZONE: ${GENERIC_TIMEZONE}
+      TZ: ${GENERIC_TIMEZONE}
+      # Data sovereignty: nothing leaves the server unless a workflow sends it
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_VERSION_NOTIFICATIONS_ENABLED: "false"
+      N8N_TEMPLATES_ENABLED: "false"
+      N8N_PERSONALIZATION_ENABLED: "false"
+      N8N_DISABLED_MODULES: mcp-registry   # stops lookups to api.n8n.io
+      # Workflows cannot read environment variables (secrets stay in credentials)
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "true"
+      N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
+      # Code nodes run in a separate, isolated container (task-runners below)
+      N8N_RUNNERS_MODE: external
+      N8N_RUNNERS_BROKER_LISTEN_ADDRESS: 0.0.0.0
+      N8N_RUNNERS_AUTH_TOKEN: ${N8N_RUNNERS_AUTH_TOKEN}
+      N8N_RUNNERS_TASK_TIMEOUT: 60
+      # Keep execution history for 14 days
+      EXECUTIONS_DATA_PRUNE: "true"
+      EXECUTIONS_DATA_MAX_AGE: 336
+      # Used only by scripts/bootstrap.sh to create credentials
+      TRIAGE_WEBHOOK_TOKEN: ${TRIAGE_WEBHOOK_TOKEN}
+      APP_DB_NAME: ${APP_DB_NAME}
+      APP_DB_USER: ${APP_DB_USER}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY}
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./workflows:/workflows:ro
+      - ./scripts/bootstrap.sh:/bootstrap.sh:ro
+    networks: [internal, web]
+    # Port 5678 is not published; Caddy is the only way in.
+
+  task-runners:
+    image: n8nio/runners:${N8N_VERSION:-2.49.6}
+    restart: unless-stopped
+    depends_on: [n8n]
+    environment:
+      N8N_RUNNERS_TASK_BROKER_URI: http://n8n:5679
+      N8N_RUNNERS_AUTH_TOKEN: ${N8N_RUNNERS_AUTH_TOKEN}
+      N8N_RUNNERS_AUTO_SHUTDOWN_TIMEOUT: 15
+    networks: [internal]   # no internet access for user code
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [n8n]
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN}
+      ACME_EMAIL: ${ACME_EMAIL}
+      DASHBOARD_USER: ${DASHBOARD_USER}
+      DASHBOARD_PASSWORD_HASH: ${DASHBOARD_PASSWORD_HASH}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [web]
+
+volumes:
+  postgres_data:
+  n8n_data:
+  caddy_data:
+  caddy_config:
+
+networks:
+  internal:
+    internal: true   # no internet access from Postgres
+  web:

@@ -1,0 +1,437 @@
+{
+  "id": "svcLlmRouter0001",
+  "name": "02 · LLM Router (sub-workflow)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## LLM Router\nOne entry point for every model call.\n\n- **Input:** `system`, `user`, `json`, `max_tokens`, `temperature`\n- **Output:** `text`, `provider`, `model`, `tokens_in`, `tokens_out`, `latency_ms`, `error`\n- Provider comes from table `app_settings` (key `llm_provider`) — switch with `make provider P=anthropic`, no restart\n- API keys live in n8n credentials, never in workflow code\n- `mock` = keyword rules, no API key, no cost",
+        "width": 520,
+        "height": 230,
+        "color": 5
+      },
+      "name": "About",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -260
+      ],
+      "id": "5ce3ffab-3d4e-542f-b894-92f818b75f99"
+    },
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "name": "When called by another workflow",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        100
+      ],
+      "id": "cd2475c2-9dea-587e-b487-75d69194321a"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT json_object_agg(key, value) AS settings FROM app_settings;",
+        "options": {}
+      },
+      "name": "Load settings",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        220,
+        100
+      ],
+      "id": "5a77a70c-42e8-50b3-9b2a-7f182c0b49ed",
+      "credentials": {
+        "postgres": {
+          "id": "credTriageAppDb1",
+          "name": "Triage App DB"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// LLM Router: turns a provider-neutral request into the provider's API format.\n// Input:  { system, user, json, max_tokens, temperature, purpose }\n// Output: { provider, model, url, body, call }\n// API keys are NOT handled here: each HTTP node uses an n8n credential.\n\nconst PROVIDERS = ['mock', 'anthropic', 'openai', 'google'];\n\nfunction buildProviderRequest(call, settings) {\n  const provider = PROVIDERS.includes(call.provider_override)\n    ? call.provider_override\n    : PROVIDERS.includes(settings.llm_provider) ? settings.llm_provider : 'mock';\n  const maxTokens = Math.min(Number(call.max_tokens) || 800, 4000);\n  const temperature = Number.isFinite(call.temperature) ? call.temperature : 0;\n\n  if (provider === 'anthropic') {\n    const model = settings.anthropic_model || 'claude-haiku-5-5';\n    return {\n      provider, model,\n      url: 'https://api.anthropic.com/v1/messages',\n      body: {\n        model, max_tokens: maxTokens, temperature,\n        system: call.system,\n        messages: [{ role: 'user', content: call.user }],\n      },\n    };\n  }\n\n  if (provider === 'openai') {\n    const model = settings.openai_model || 'gpt-5.4-mini';\n    // Current OpenAI models expect max_completion_tokens and may reject a custom temperature.\n    const body = {\n      model, max_completion_tokens: maxTokens,\n      messages: [\n        { role: 'system', content: call.system },\n        { role: 'user', content: call.user },\n      ],\n    };\n    if (call.json) body.response_format = { type: 'json_object' };\n    return { provider, model, url: 'https://api.openai.com/v1/chat/completions', body };\n  }\n\n  if (provider === 'google') {\n    const model = settings.google_model || 'gemini-3.6-flash';\n    const generationConfig = { maxOutputTokens: maxTokens, temperature };\n    if (call.json) generationConfig.responseMimeType = 'application/json';\n    return {\n      provider, model,\n      url: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,\n      body: {\n        systemInstruction: { parts: [{ text: call.system }] },\n        contents: [{ role: 'user', parts: [{ text: call.user }] }],\n        generationConfig,\n      },\n    };\n  }\n\n  return { provider: 'mock', model: 'keyword-rules', url: null, body: null };\n}\n\n// ---- n8n ----\nconst call = $('When called by another workflow').first().json;\nconst settings = $input.first().json.settings ?? {};\nreturn [{ json: { ...buildProviderRequest(call, settings), call, started: Date.now() } }];\n"
+      },
+      "name": "Build provider request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        100
+      ],
+      "id": "877c816c-0661-53d6-b301-0b5248ad1f9b"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "p-anthropic",
+                    "leftValue": "={{ $json.provider }}",
+                    "rightValue": "anthropic",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "anthropic"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "p-openai",
+                    "leftValue": "={{ $json.provider }}",
+                    "rightValue": "openai",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "openai"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "p-google",
+                    "leftValue": "={{ $json.provider }}",
+                    "rightValue": "google",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "google"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "p-mock",
+                    "leftValue": "={{ $json.provider }}",
+                    "rightValue": "mock",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "mock"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Provider",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        660,
+        100
+      ],
+      "id": "cab5a69a-26a8-5d3f-a13a-bf2b73bccf13"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 60000
+        },
+        "url": "={{ $json.url }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "anthropicApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            }
+          ]
+        }
+      },
+      "name": "Anthropic",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        900,
+        -140
+      ],
+      "id": "3ff9a12b-74ba-58e9-a61d-4de83a3ccb57",
+      "credentials": {
+        "anthropicApi": {
+          "id": "credAnthropic001",
+          "name": "Anthropic API"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 60000
+        },
+        "url": "={{ $json.url }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "openAiApi"
+      },
+      "name": "OpenAI",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        900,
+        20
+      ],
+      "id": "fa6315b5-74a2-5fe4-9460-50d7067a751c",
+      "credentials": {
+        "openAiApi": {
+          "id": "credOpenAi000001",
+          "name": "OpenAI API"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 60000
+        },
+        "url": "={{ $json.url }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi"
+      },
+      "name": "Google Gemini",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        900,
+        180
+      ],
+      "id": "909c80ec-e9d7-5347-b440-0240288d1f7e",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "credGoogleAi0001",
+          "name": "Google Gemini API"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Mock provider: deterministic keyword rules that imitate an LLM.\n// Lets you run the whole pipeline (and CI) without an API key or cost.\n// It is intentionally simple; the real models are far better at nuance.\n\nconst RULES = [\n  { category: 'spam', urgency: 4, re: /(guarantee|garantiert|discount|rabatt.*heute|click here|seo|crypto|gewinnspiel)/i },\n  { category: 'fault', urgency: 1, re: /(sirene|einbruch(?!melde)|eingebrochen|sabotage|überfall|brandalarm|\\brauch\\b|brennt|komplett ausgefallen|totalausfall|ausgelöst)/i },\n  { category: 'complaint', urgency: 2, re: /(kündigen|kündigung|letzte warnung|anwalt|rechtliche schritte)/i },\n  { category: 'fault', urgency: 2, re: /(defekt|störung|offline|kein signal|fehlalarm|reagiert nicht|piept|not recording|ausgefallen|verschwommen|funktioniert nicht|kaputt)/i },\n  { category: 'complaint', urgency: 3, re: /(beschwerde|unpünktlich|unzufrieden|so geht das nicht|verärgert)/i },\n  { category: 'appointment', urgency: 3, re: /(termin|wartung.*fällig|verschieben|absagen)/i },\n  { category: 'billing', urgency: 3, re: /(rechnung|zahlung|gutschrift|storn|rechnungsadresse|vertrag)/i },\n  { category: 'quote_request', urgency: 3, re: /(angebot|kosten|preis|erweitern|erweiterung|neubau|brauchen eine)/i },\n];\n\nconst INJECTION = /(ignoriere|ignore).{0,30}(anweisung|instruction|regel|rule)/i;\n\nfunction mockTriage(text) {\n  const rule = RULES.find((r) => r.re.test(text)) ?? { category: 'general_inquiry', urgency: 4 };\n  const english = /\\b(the|our|please|hello|thanks)\\b/i.test(text) && !/\\b(der|die|das|und|bitte)\\b/i.test(text);\n  const injection = INJECTION.test(text);\n  const missing = [];\n  if (rule.category === 'fault' && !/(str\\.|straße|strasse|\\b\\d{5}\\b|köln|leverkusen)/i.test(text)) missing.push('Objektadresse');\n  if (rule.category === 'appointment' && !/(\\d{1,2}\\.\\s?\\d{1,2}\\.|januar|februar|märz|montag|dienstag|mittwoch|donnerstag|freitag)/i.test(text)) missing.push('Wunschtermin');\n  if (/kundennummer\\s*\\d+/i.test(text) === false && rule.category !== 'spam') missing.push('Kundennummer');\n  const firstSentence = text.replace(/\\s+/g, ' ').trim().split(/(?<=[.!?])\\s/)[0].slice(0, 200);\n  return {\n    category: rule.category,\n    urgency: rule.urgency,\n    urgency_reason: `Mock: Regel für \"${rule.category}\" mit Stufe ${rule.urgency}.`,\n    summary: firstSentence,\n    missing_info: missing,\n    language: english ? 'en' : 'de',\n    confidence: 'low',\n    needs_human_review: injection,\n  };\n}\n\nfunction mockReply(ctx) {\n  const greeting = ctx.name ? `Guten Tag ${ctx.name},` : 'Sehr geehrte Damen und Herren,';\n  const lines = [`Betreff: Ihre Anfrage${ctx.subject ? `: ${ctx.subject}` : ''}`, '', greeting, ''];\n  if (ctx.urgency === 1) {\n    lines.push(`bei akuter Gefahr oder einem Einbruch verständigen Sie bitte zuerst die Polizei (110) bzw. die Feuerwehr (112). Unseren Notdienst erreichen Sie unter ${ctx.emergency_hotline}.`, '');\n  }\n  lines.push('vielen Dank für Ihre Nachricht. Unser Team prüft Ihr Anliegen und meldet sich bei Ihnen.');\n  if (ctx.missing_info?.length) {\n    lines.push('', 'Damit wir schneller helfen können, senden Sie uns bitte noch:');\n    for (const m of ctx.missing_info) lines.push(`- ${m}`);\n  }\n  lines.push('', 'Freundliche Grüße', `Ihr Kundenservice-Team von ${ctx.company_name}`, '', '[Mock-Entwurf, ohne KI erstellt]');\n  return lines.join('\\n');\n}\n\n// ---- n8n ----\nconst { call } = $input.first().json;\nconst text = call.purpose === 'triage'\n  ? JSON.stringify(mockTriage(call.raw_text ?? call.user))\n  : mockReply(call.mock_context ?? {});\nreturn [{ json: { mock: true, text } }];\n"
+      },
+      "name": "Mock (no API key)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        900,
+        340
+      ],
+      "id": "2ac03b9c-a9af-5160-be40-96738f3f9440"
+    },
+    {
+      "parameters": {
+        "jsCode": "// LLM Router: converts each provider's response into one common shape.\n// Output: { text, provider, model, tokens_in, tokens_out, stop_reason, latency_ms, error }\n\nfunction normalizeResponse(provider, res) {\n  res = res ?? {};\n  if (res.error) {\n    const msg = typeof res.error === 'string' ? res.error : res.error.message ?? JSON.stringify(res.error);\n    return { text: '', tokens_in: 0, tokens_out: 0, stop_reason: 'error', error: msg };\n  }\n  if (provider === 'anthropic') {\n    const text = (res.content ?? []).filter((b) => b.type === 'text').map((b) => b.text).join('');\n    return {\n      text, stop_reason: res.stop_reason ?? null,\n      tokens_in: res.usage?.input_tokens ?? 0, tokens_out: res.usage?.output_tokens ?? 0,\n    };\n  }\n  if (provider === 'openai') {\n    const choice = res.choices?.[0];\n    return {\n      text: choice?.message?.content ?? '', stop_reason: choice?.finish_reason ?? null,\n      tokens_in: res.usage?.prompt_tokens ?? 0, tokens_out: res.usage?.completion_tokens ?? 0,\n    };\n  }\n  if (provider === 'google') {\n    const cand = res.candidates?.[0];\n    const text = (cand?.content?.parts ?? []).filter((p) => !p.thought).map((p) => p.text ?? '').join('');\n    return {\n      text, stop_reason: cand?.finishReason ?? null,\n      tokens_in: res.usageMetadata?.promptTokenCount ?? 0,\n      tokens_out: res.usageMetadata?.candidatesTokenCount ?? 0,\n    };\n  }\n  // mock\n  return { text: res.text ?? '', tokens_in: 0, tokens_out: 0, stop_reason: 'mock' };\n}\n\n// ---- n8n ----\nconst req = $('Build provider request').first().json;\nconst out = normalizeResponse(req.provider, $input.first().json);\nreturn [{\n  json: {\n    ...out,\n    provider: req.provider,\n    model: req.model,\n    latency_ms: Date.now() - req.started,\n    error: out.error ?? null,\n  },\n}];\n"
+      },
+      "name": "Normalize response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        100
+      ],
+      "id": "008b9149-3722-5b9f-9470-9aaf3f234175"
+    }
+  ],
+  "connections": {
+    "When called by another workflow": {
+      "main": [
+        [
+          {
+            "node": "Load settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load settings": {
+      "main": [
+        [
+          {
+            "node": "Build provider request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build provider request": {
+      "main": [
+        [
+          {
+            "node": "Provider",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Provider": {
+      "main": [
+        [
+          {
+            "node": "Anthropic",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "OpenAI",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Google Gemini",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mock (no API key)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anthropic": {
+      "main": [
+        [
+          {
+            "node": "Normalize response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI": {
+      "main": [
+        [
+          {
+            "node": "Normalize response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini": {
+      "main": [
+        [
+          {
+            "node": "Normalize response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mock (no API key)": {
+      "main": [
+        [
+          {
+            "node": "Normalize response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "timezone": "Europe/Berlin"
+  },
+  "pinData": {},
+  "tags": [],
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "versionId": "796b5355-0e16-5957-9850-a83a2303df21"
+}

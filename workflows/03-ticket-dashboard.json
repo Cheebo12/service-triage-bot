@@ -1,0 +1,153 @@
+{
+  "id": "svcDashboard0001",
+  "name": "03 · Ticket dashboard",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Ticket dashboard\n`GET /webhook/dashboard` → HTML page.\n\nProtected by Caddy basic auth (see Caddyfile). Refreshes every 60 s. \"Open draft in mail client\" lets a human review and send the AI draft.",
+        "width": 440,
+        "height": 170,
+        "color": 5
+      },
+      "name": "About",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -220
+      ],
+      "id": "5ce3ffab-3d4e-542f-b894-92f818b75f99"
+    },
+    {
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "dashboard",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "name": "GET /dashboard",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        60
+      ],
+      "id": "360fc792-edfd-5a1a-9018-28ecfe716118",
+      "webhookId": "25a80e7b-50b5-5e77-9b88-da24329472fe"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT json_build_object(\n  'tickets', coalesce((\n    SELECT json_agg(t ORDER BY t.status IN ('new','in_progress') DESC, t.urgency, t.created_at DESC)\n    FROM (\n      SELECT id, created_at, status, category, urgency, urgency_reason, summary, missing_info,\n             needs_human_review, routed_to, customer_name, customer_email, customer_phone,\n             subject, body, draft_reply, llm_provider, llm_model, tokens_in, tokens_out, processing_ms\n      FROM tickets ORDER BY created_at DESC LIMIT 200\n    ) t), '[]'::json),\n  'stats', (SELECT row_to_json(s) FROM ticket_stats_7d s),\n  'provider', (SELECT value FROM app_settings WHERE key = 'llm_provider')\n) AS data;",
+        "options": {}
+      },
+      "name": "Load tickets",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        220,
+        60
+      ],
+      "id": "3283c584-a42a-552c-b3bd-2f7c21ea41fa",
+      "credentials": {
+        "postgres": {
+          "id": "credTriageAppDb1",
+          "name": "Triage App DB"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Renders the ticket dashboard as a single self-contained HTML page.\n\nconst CATEGORY_DE = {\n  fault: 'Störung', quote_request: 'Angebot', appointment: 'Termin', billing: 'Rechnung',\n  complaint: 'Beschwerde', general_inquiry: 'Anfrage', spam: 'Spam',\n};\nconst URGENCY = { 1: ['Kritisch', 'u1'], 2: ['Hoch', 'u2'], 3: ['Normal', 'u3'], 4: ['Niedrig', 'u4'] };\n\nfunction esc(v) {\n  return String(v ?? '').replace(/[&<>\"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' }[c]));\n}\n\nfunction fmtDate(iso) {\n  try {\n    return new Date(iso).toLocaleString('de-DE', { timeZone: 'Europe/Berlin', dateStyle: 'short', timeStyle: 'short' });\n  } catch (_) { return iso; }\n}\n\nfunction mailtoLink(t) {\n  if (!t.customer_email || !t.draft_reply) return '';\n  const lines = t.draft_reply.split('\\n');\n  let subject = `Ihre Anfrage #${t.id}`;\n  if (/^Betreff:/i.test(lines[0])) { subject = lines.shift().replace(/^Betreff:\\s*/i, ''); while (lines[0] === '') lines.shift(); }\n  return `mailto:${encodeURIComponent(t.customer_email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(lines.join('\\n'))}`;\n}\n\nfunction renderTicket(t) {\n  const [uLabel, uClass] = URGENCY[t.urgency] ?? ['?', 'u3'];\n  const missing = (t.missing_info ?? []).map((m) => `<li>${esc(m)}</li>`).join('');\n  const mail = mailtoLink(t);\n  return `\n  <details class=\"ticket ${uClass}${t.needs_human_review ? ' review' : ''}\">\n    <summary>\n      <span class=\"badge ${uClass}\">${uLabel}</span>\n      <span class=\"cat\">${esc(CATEGORY_DE[t.category] ?? t.category)}</span>\n      <span class=\"subj\">${esc(t.subject ?? t.summary ?? '(ohne Betreff)')}</span>\n      ${t.needs_human_review ? '<span class=\"flag\" title=\"Bitte manuell prüfen\">Prüfen</span>' : ''}\n      <span class=\"meta\">#${t.id} · ${esc(t.routed_to)} · ${esc(fmtDate(t.created_at))}</span>\n    </summary>\n    <div class=\"body\">\n      <p class=\"summary\">${esc(t.summary ?? '')}</p>\n      ${t.urgency_reason ? `<p class=\"reason\"><b>Begründung:</b> ${esc(t.urgency_reason)}</p>` : ''}\n      ${missing ? `<p><b>Fehlende Angaben:</b></p><ul>${missing}</ul>` : ''}\n      <p class=\"who\"><b>Absender:</b> ${esc(t.customer_name ?? '–')} ${t.customer_email ? `&lt;${esc(t.customer_email)}&gt;` : ''} ${t.customer_phone ? '· ' + esc(t.customer_phone) : ''}</p>\n      <div class=\"cols\">\n        <div><h4>Originalnachricht</h4><pre>${esc(t.body)}</pre></div>\n        <div><h4>Antwortentwurf</h4><pre>${esc(t.draft_reply ?? '– kein Entwurf –')}</pre>\n          ${mail ? `<a class=\"btn\" href=\"${esc(mail)}\">Entwurf im Mailprogramm öffnen</a>` : ''}</div>\n      </div>\n      <p class=\"tech\">Modell: ${esc(t.llm_provider)} / ${esc(t.llm_model)} · ${t.tokens_in ?? 0}+${t.tokens_out ?? 0} Tokens · ${t.processing_ms ?? 0} ms</p>\n    </div>\n  </details>`;\n}\n\nfunction renderDashboard(data) {\n  const tickets = data.tickets ?? [];\n  const s = data.stats ?? {};\n  const open = tickets.filter((t) => t.status === 'new' || t.status === 'in_progress');\n  return `<!doctype html>\n<html lang=\"de\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>Service-Triage</title>\n<meta http-equiv=\"refresh\" content=\"60\">\n<style>\n:root{--bg:#f6f7f9;--card:#fff;--ink:#1d2430;--mute:#667085;--line:#e4e7ec;--u1:#c0262d;--u2:#d9730d;--u3:#2f6fbf;--u4:#8a94a6}\n@media (prefers-color-scheme:dark){:root{--bg:#12151b;--card:#1b2029;--ink:#e6e9ef;--mute:#98a2b3;--line:#2b3340}}\n*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}\nheader{padding:20px 24px;border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;gap:16px;align-items:baseline;justify-content:space-between}\nh1{font-size:20px;margin:0}.prov{color:var(--mute);font-size:13px}\n.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;padding:16px 24px}\n.stat{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}.stat b{display:block;font-size:24px}.stat span{color:var(--mute);font-size:13px}\nmain{padding:0 24px 40px;max-width:1200px}\n.ticket{background:var(--card);border:1px solid var(--line);border-left:5px solid var(--u3);border-radius:10px;margin:10px 0}\n.ticket.u1{border-left-color:var(--u1)}.ticket.u2{border-left-color:var(--u2)}.ticket.u4{border-left-color:var(--u4)}\nsummary{cursor:pointer;padding:12px 14px;display:flex;flex-wrap:wrap;gap:10px;align-items:center;list-style:none}\nsummary::-webkit-details-marker{display:none}\n.badge{color:#fff;border-radius:999px;padding:2px 10px;font-size:12px;font-weight:600;background:var(--u3)}\n.badge.u1{background:var(--u1)}.badge.u2{background:var(--u2)}.badge.u4{background:var(--u4)}\n.cat{font-weight:600}.subj{flex:1;min-width:200px}.meta{color:var(--mute);font-size:13px}\n.flag{background:#fef0c7;color:#93370d;border-radius:6px;padding:1px 8px;font-size:12px;font-weight:600}\n.body{padding:0 14px 14px;border-top:1px solid var(--line)}\n.cols{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:800px){.cols{grid-template-columns:1fr}}\npre{white-space:pre-wrap;font:13px/1.5 ui-monospace,Menlo,Consolas,monospace;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px;margin:0}\nh4{margin:12px 0 6px;font-size:13px;color:var(--mute);text-transform:uppercase;letter-spacing:.04em}\n.btn{display:inline-block;margin-top:8px;padding:6px 12px;border-radius:8px;background:var(--u3);color:#fff;text-decoration:none;font-size:13px}\n.tech{color:var(--mute);font-size:12px}h2{font-size:16px;margin:24px 0 4px}.empty{color:var(--mute)}\n</style></head><body>\n<header><h1>Service-Triage</h1><span class=\"prov\">KI-Anbieter: <b>${esc(data.provider ?? '?')}</b> · aktualisiert ${esc(fmtDate(new Date().toISOString()))}</span></header>\n<section class=\"stats\">\n  <div class=\"stat\"><b>${s.total ?? 0}</b><span>Anfragen (7 Tage)</span></div>\n  <div class=\"stat\"><b style=\"color:var(--u1)\">${s.critical ?? 0}</b><span>Kritisch</span></div>\n  <div class=\"stat\"><b>${s.open ?? 0}</b><span>Offen</span></div>\n  <div class=\"stat\"><b>${s.needs_review ?? 0}</b><span>Manuell prüfen</span></div>\n  <div class=\"stat\"><b>${s.avg_processing_ms != null ? (s.avg_processing_ms / 1000).toFixed(1) + ' s' : '–'}</b><span>Ø Bearbeitung</span></div>\n</section>\n<main>\n  <h2>Offen (${open.length})</h2>\n  ${open.length ? open.map(renderTicket).join('') : '<p class=\"empty\">Keine offenen Anfragen.</p>'}\n  <h2>Zuletzt erledigt / Spam</h2>\n  ${tickets.filter((t) => !open.includes(t)).slice(0, 30).map(renderTicket).join('') || '<p class=\"empty\">–</p>'}\n</main></body></html>`;\n}\n\n// ---- n8n ----\nreturn [{ json: { html: renderDashboard($input.first().json.data ?? {}) } }];\n"
+      },
+      "name": "Render HTML",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        60
+      ],
+      "id": "2eaee3cb-198d-5526-a660-dc27939c8a69"
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.html }}",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/html; charset=utf-8"
+              },
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              },
+              {
+                "name": "Content-Security-Policy",
+                "value": "default-src 'none'; style-src 'unsafe-inline'"
+              }
+            ]
+          }
+        }
+      },
+      "name": "Respond HTML",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        660,
+        60
+      ],
+      "id": "29dc1364-f895-55e2-903d-1c6fe6712fe4"
+    }
+  ],
+  "connections": {
+    "GET /dashboard": {
+      "main": [
+        [
+          {
+            "node": "Load tickets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load tickets": {
+      "main": [
+        [
+          {
+            "node": "Render HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Render HTML": {
+      "main": [
+        [
+          {
+            "node": "Respond HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "timezone": "Europe/Berlin"
+  },
+  "pinData": {},
+  "tags": [],
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "versionId": "4ac76d84-1355-54b7-88fd-c8c1a72e4bad"
+}

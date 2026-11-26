@@ -1,0 +1,114 @@
+{
+  "id": "svcRetention0001",
+  "name": "04 · GDPR retention (nightly)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## GDPR retention\nEvery night at 03:17, personal data in tickets older than `retention_days` (table `app_settings`, default 90) is anonymised. Category, urgency, team and token counts stay for statistics.",
+        "width": 440,
+        "height": 160,
+        "color": 5
+      },
+      "name": "About",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -200
+      ],
+      "id": "5ce3ffab-3d4e-542f-b894-92f818b75f99"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "17 3 * * *"
+            }
+          ]
+        }
+      },
+      "name": "Nightly 03:17",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        40
+      ],
+      "id": "b4109ea6-6181-58e6-82f5-5ab2affddfd3"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH cfg AS (\n  SELECT greatest(coalesce((SELECT value::int FROM app_settings WHERE key = 'retention_days'), 90), 7) AS days\n)\nUPDATE tickets SET\n  customer_name = NULL, customer_email = NULL, customer_phone = NULL,\n  subject = NULL, body = '[anonymisiert]', summary = NULL, urgency_reason = NULL,\n  draft_reply = NULL, missing_info = '[]'::jsonb, triage_raw = NULL, external_id = NULL,\n  anonymized_at = now()\nWHERE anonymized_at IS NULL\n  AND created_at < now() - make_interval(days => (SELECT days FROM cfg))\nRETURNING id;",
+        "options": {}
+      },
+      "name": "Anonymise old tickets",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        220,
+        40
+      ],
+      "id": "1f99f134-fdea-5ca7-830b-ee5a1482cbc9",
+      "credentials": {
+        "postgres": {
+          "id": "credTriageAppDb1",
+          "name": "Triage App DB"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const ids = $input.all().map(i => i.json.id).filter(Boolean);\nreturn [{ json: { anonymised: ids.length, ids } }];\n"
+      },
+      "name": "Count",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        40
+      ],
+      "id": "364783bf-50ba-5511-a239-2cca2854594d"
+    }
+  ],
+  "connections": {
+    "Nightly 03:17": {
+      "main": [
+        [
+          {
+            "node": "Anonymise old tickets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anonymise old tickets": {
+      "main": [
+        [
+          {
+            "node": "Count",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "timezone": "Europe/Berlin"
+  },
+  "pinData": {},
+  "tags": [],
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "versionId": "e0c9a705-17c7-548b-811e-710c995945ad"
+}
